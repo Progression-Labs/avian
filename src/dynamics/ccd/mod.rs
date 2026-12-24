@@ -221,14 +221,16 @@ use crate::prelude::*;
 #[cfg(any(feature = "parry-f32", feature = "parry-f64"))]
 use crate::{
     collider_tree::{ColliderTree, ColliderTreeProxyFlags, ColliderTrees},
+    dynamics::joints::joint_graph::JointGraph,
     math::make_pose,
     utils::{MIN_PAR_ITER_ENTITIES, ParallelQueryForEach},
 };
 #[cfg(any(feature = "parry-f32", feature = "parry-f64"))]
-use bevy::ecs::query::QueryData;
-use bevy::prelude::*;
+use bevy::ecs::{query::QueryData, system::StaticSystemParam};
+use bevy::{ecs::system::SystemParamItem, prelude::*};
 #[cfg(any(feature = "parry-f32", feature = "parry-f64"))]
 use core::cell::RefCell;
+use core::marker::PhantomData;
 #[cfg(any(feature = "parry-f32", feature = "parry-f64"))]
 use dynamics::solver::SolverDiagnostics;
 #[cfg(any(feature = "parry-f32", feature = "parry-f64"))]
@@ -239,9 +241,22 @@ use parry::query::{
 use thread_local::ThreadLocal;
 
 /// A plugin for [Continuous Collision Detection (CCD)](self).
-pub struct CcdPlugin;
+///
+/// Swept CCD stops a body only at what the [broad phase](crate::collision::broad_phase) would
+/// make a contact pair with. [`CollisionHooks`] can be provided with generics, and should be
+/// the ones the broad phase was given.
+pub struct CcdPlugin<H: CollisionHooks = ()>(PhantomData<H>);
 
-impl Plugin for CcdPlugin {
+impl<H: CollisionHooks> Default for CcdPlugin<H> {
+    fn default() -> Self {
+        Self(PhantomData)
+    }
+}
+
+impl<H: CollisionHooks + 'static> Plugin for CcdPlugin<H>
+where
+    for<'w, 's> SystemParamItem<'w, 's, H>: CollisionHooks,
+{
     #[cfg_attr(
         not(any(feature = "parry-f32", feature = "parry-f64")),
         expect(unused_variables)
@@ -254,7 +269,7 @@ impl Plugin for CcdPlugin {
             .expect("add PhysicsSchedule first");
 
         #[cfg(any(feature = "parry-f32", feature = "parry-f64"))]
-        physics.add_systems(solve_continuous.in_set(SolverSystems::ContinuousCollision));
+        physics.add_systems(solve_continuous::<H>.in_set(SolverSystems::ContinuousCollision));
     }
 }
 
@@ -589,9 +604,14 @@ struct CcdImpact {
 /// If a time of impact is found, the body's accumulated motion is scaled down so it stops
 /// at the first impact, leaving the next frame's collision detection to resolve the contact.
 #[cfg(any(feature = "parry-f32", feature = "parry-f64"))]
-fn solve_continuous(
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn solve_continuous<H: CollisionHooks>(
     colliders: Query<(&Collider, &Position, &Rotation)>,
-    layers: Query<&CollisionLayers>,
+    // What of a fast body is swept: a sensor or a disabled collider is stopped by nothing.
+    swept: Query<
+        (Option<&CollisionLayers>, Option<&ActiveCollisionHooks>),
+        (Without<Sensor>, Without<ColliderDisabled>),
+    >,
     ccd_query: Query<CcdBodyQuery>,
     mut bodies: ResMut<SolverBodies>,
     time: Res<Time>,
@@ -600,12 +620,18 @@ fn solve_continuous(
             Entity,
             &ColliderTrees,
             &mut ContactGraph,
+            &JointGraph,
             &NarrowPhaseConfig,
             &mut SolverDiagnostics,
         ),
         With<PhysicsEnvironment>,
     >,
-) {
+    hooks: StaticSystemParam<H>,
+    par_commands: ParallelCommands,
+) where
+    for<'w, 's> SystemParamItem<'w, 's, H>: CollisionHooks,
+{
+    let hooks = hooks.into_inner();
     let delta_secs = time.delta_secs();
     if delta_secs <= 0.0 {
         return;
@@ -613,8 +639,14 @@ fn solve_continuous(
     let inv_dt = 1.0 / delta_secs;
 
     // Each environment sweeps its own fast bodies against its own trees.
-    for (world_entity, trees, mut contact_graph, _narrow_phase_config, mut diagnostics) in
-        &mut worlds
+    for (
+        world_entity,
+        trees,
+        mut contact_graph,
+        joint_graph,
+        _narrow_phase_config,
+        mut diagnostics,
+    ) in &mut worlds
     {
         let start = crate::utils::Instant::now();
 
@@ -743,7 +775,12 @@ fn solve_continuous(
                 else {
                     continue;
                 };
-                let layers1 = layers.get(collider_entity).copied().unwrap_or_default();
+                let Ok((layers1, hooks1)) = swept.get(collider_entity) else {
+                    continue;
+                };
+                let layers1 = layers1.copied().unwrap_or_default();
+                let filtered1 =
+                    hooks1.is_some_and(|hooks| hooks.contains(ActiveCollisionHooks::FILTER_PAIRS));
 
                 let motion1 = collider_sweep_motion(
                     collider_pos1.0,
@@ -780,8 +817,9 @@ fn solve_continuous(
                             return true;
                         }
 
-                        // What the layers let pass is never a contact, so it is not in the way:
-                        // stopped at it, the body would be held there with no contact to push it out.
+                        // What the broad phase makes no pair with is not in the way, by the same
+                        // tests in the same order: stopped at it, the body would be held there
+                        // with no contact to push it out.
                         if !layers1.interacts_with(proxy.layers) {
                             return true;
                         }
@@ -794,6 +832,25 @@ fn solve_continuous(
                         }
 
                         let collider_entity2 = proxy.collider;
+
+                        // Joints that disable contacts between the two bodies.
+                        if let Some(body2) = proxy.body
+                            && joint_graph
+                                .joints_between(fast.entity, body2)
+                                .any(|edge| edge.collision_disabled)
+                        {
+                            return true;
+                        }
+
+                        // User-defined filter.
+                        if (filtered1
+                            || proxy.flags.contains(ColliderTreeProxyFlags::CUSTOM_FILTER))
+                            && !par_commands.command_scope(|mut commands| {
+                                hooks.filter_pairs(collider_entity, collider_entity2, &mut commands)
+                            })
+                        {
+                            return true;
+                        }
 
                         // If the narrow phase already has a touching contact for this pair,
                         // the discrete contact solver is responsible for it.

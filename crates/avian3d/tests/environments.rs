@@ -6,13 +6,17 @@ use bevy::{prelude::*, time::TimeUpdateStrategy};
 use core::time::Duration;
 
 fn app() -> App {
+    app_with(PhysicsPlugins::default())
+}
+
+fn app_with(physics: impl PluginGroup) -> App {
     let mut app = App::new();
     app.add_plugins((
         MinimalPlugins,
         TransformPlugin,
         bevy::asset::AssetPlugin::default(),
         bevy::mesh::MeshPlugin,
-        PhysicsPlugins::default(),
+        physics.build(),
     ))
     .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
         1.0 / 60.0,
@@ -327,54 +331,195 @@ fn static_child_of_a_non_unit_rotation_rests_with_hierarchy_moves() {
     static_child_rests(true);
 }
 
+/// What stands in a thrown thing's way in [`flies_past`], and what of the pair is filtered.
+struct Post {
+    body: RigidBody,
+    /// It moves off before the thrown thing at this (m/s).
+    speed: f32,
+    /// Added to the post, and to the thrown thing.
+    of: fn(&mut EntityWorldMut),
+    thrown: fn(&mut EntityWorldMut),
+    jointed: bool,
+}
+
+impl Default for Post {
+    fn default() -> Self {
+        Self {
+            body: RigidBody::Kinematic,
+            speed: 0.1,
+            of: |_| {},
+            thrown: |_| {},
+            jointed: false,
+        }
+    }
+}
+
+/// Whether a small body thrown at a post at 10 m/s is past it half a second later.
+fn flies_past(mut app: App, post: Post) -> bool {
+    let env = environment(&mut app);
+    let mut standing = app.world_mut().spawn((
+        post.body,
+        Collider::capsule(0.3, 1.2),
+        Transform::from_xyz(0.0, 1.5, 0.0),
+        ChildOf(env),
+    ));
+    (post.of)(&mut standing);
+    let standing = standing.id();
+    let mut thrown = app.world_mut().spawn((
+        RigidBody::Dynamic,
+        Collider::cuboid(0.2, 0.03, 0.3),
+        GravityScale(0.0),
+        Transform::from_xyz(-0.8, 1.5, 0.0),
+        ChildOf(env),
+    ));
+    (post.thrown)(&mut thrown);
+    let thrown = thrown.id();
+    if post.jointed {
+        // Slack enough never to pull.
+        app.world_mut().spawn((
+            DistanceJoint::new(standing, thrown).with_limits(0.0, 100.0),
+            JointCollisionDisabled,
+        ));
+    }
+    step(&mut app, 5);
+    for (body, speed) in [(standing, post.speed), (thrown, 10.0)] {
+        app.world_mut()
+            .entity_mut(body)
+            .insert(LinearVelocity(Vec3::X * speed));
+    }
+    step(&mut app, 30);
+    let x = |body| app.world().get::<Position>(body).unwrap().x;
+    x(thrown) > x(standing) + 0.5
+}
+
+/// Layers by which a post and what is thrown at it leave each other alone.
+fn passes_the_thrown(post: &mut EntityWorldMut) {
+    post.insert(CollisionLayers::new(LayerMask(1), LayerMask(!2)));
+}
+
+fn is_thrown(thrown: &mut EntityWorldMut) {
+    thrown.insert(CollisionLayers::new(LayerMask(2), LayerMask::ALL));
+}
+
 /// A fast body goes on past what its collision layers let it pass, standing or moving off before
-/// it, and never past the same thing where they do not. Stopped by the sweep at the player's body,
-/// whose layers leave out what the player holds, a carried book stuck to a running player's back,
-/// its velocity still full, until it was let go of.
+/// it. Stopped by the sweep at the player's body, whose layers leave out what the player holds, a
+/// carried book stuck to a running player's back, its velocity still full, until it was let go of.
 #[test]
 fn a_fast_body_passes_what_its_layers_pass() {
-    let passed = |filters: LayerMask, speed: f32| {
-        let mut app = app();
-        let env = environment(&mut app);
-        let post = app
-            .world_mut()
-            .spawn((
-                RigidBody::Kinematic,
-                Collider::capsule(0.3, 1.2),
-                CollisionLayers::new(LayerMask(1), filters),
-                Transform::from_xyz(0.0, 1.5, 0.0),
-                ChildOf(env),
-            ))
-            .id();
-        let thrown = app
-            .world_mut()
-            .spawn((
-                RigidBody::Dynamic,
-                Collider::cuboid(0.2, 0.03, 0.3),
-                CollisionLayers::new(LayerMask(2), LayerMask::ALL),
-                GravityScale(0.0),
-                Transform::from_xyz(-0.8, 1.5, 0.0),
-                ChildOf(env),
-            ))
-            .id();
-        step(&mut app, 5);
-        for (body, speed) in [(post, speed), (thrown, 10.0)] {
-            app.world_mut()
-                .entity_mut(body)
-                .insert(LinearVelocity(Vec3::X * speed));
-        }
-        step(&mut app, 30);
-        let x = |body| app.world().get::<Position>(body).unwrap().x;
-        x(thrown) > x(post) + 0.5
-    };
     for speed in [0.0, 0.1, 1.0, 3.0, 6.0] {
+        let post = Post {
+            speed,
+            of: passes_the_thrown,
+            thrown: is_thrown,
+            ..default()
+        };
         assert!(
-            passed(LayerMask(!2), speed),
+            flies_past(app(), post),
             "stopped by what it passes, moving off at {speed} m/s"
         );
-        assert!(
-            !passed(LayerMask::ALL, speed),
-            "through what stops it, moving off at {speed} m/s"
-        );
     }
+}
+
+/// The same body is stopped by what it does collide with: a post that moves off, and a wall
+/// thinner than its way in a step.
+#[test]
+fn a_fast_body_is_stopped_by_what_it_collides_with() {
+    for speed in [0.0, 0.1, 1.0, 3.0, 6.0] {
+        let post = Post { speed, ..default() };
+        assert!(!flies_past(app(), post), "through it at {speed} m/s");
+    }
+    let wall = Post {
+        body: RigidBody::Static,
+        speed: 0.0,
+        of: |wall| {
+            wall.insert(Collider::cuboid(0.02, 2.0, 2.0));
+        },
+        ..default()
+    };
+    assert!(!flies_past(app(), wall), "through a thin wall");
+}
+
+/// A sensor, on either side of the pair, and a disabled collider stop nothing.
+#[test]
+fn a_fast_body_passes_sensors_and_disabled_colliders() {
+    fn sensor(of: &mut EntityWorldMut) {
+        of.insert(Sensor);
+    }
+    fn disabled(of: &mut EntityWorldMut) {
+        of.insert(ColliderDisabled);
+    }
+    type Side = fn(&mut EntityWorldMut);
+    let none: Side = |_| {};
+    let sides: [(&str, Side, Side); 4] = [
+        ("a sensor", sensor, none),
+        ("as a sensor", none, sensor),
+        ("a disabled collider", disabled, none),
+        ("as a disabled collider", none, disabled),
+    ];
+    for (what, of, thrown) in sides {
+        let post = Post {
+            of,
+            thrown,
+            ..default()
+        };
+        assert!(flies_past(app(), post), "stopped: {what}");
+    }
+}
+
+/// Bodies whose joint disables contacts between them pass each other.
+#[test]
+fn a_fast_body_passes_what_its_joint_leaves_out() {
+    let post = Post {
+        jointed: true,
+        ..default()
+    };
+    assert!(
+        flies_past(app(), post),
+        "stopped by the body it is jointed to"
+    );
+}
+
+/// A pair the game's own hook filters out is no more in the way of a fast body than it is a
+/// contact, whichever of the two asks for the hook; one it leaves in still stops it.
+#[test]
+fn a_fast_body_passes_what_a_hook_filters_out() {
+    #[derive(Component)]
+    struct Ghost;
+
+    #[derive(bevy::ecs::system::SystemParam)]
+    struct NoGhosts<'w, 's>(Query<'w, 's, (), With<Ghost>>);
+
+    impl CollisionHooks for NoGhosts<'_, '_> {
+        fn filter_pairs(&self, a: Entity, b: Entity, _: &mut Commands) -> bool {
+            !self.0.contains(a) && !self.0.contains(b)
+        }
+    }
+
+    fn hooked(of: &mut EntityWorldMut) {
+        of.insert(ActiveCollisionHooks::FILTER_PAIRS);
+    }
+    fn ghost(of: &mut EntityWorldMut) {
+        of.insert(Ghost);
+    }
+    fn hooked_ghost(of: &mut EntityWorldMut) {
+        hooked(of);
+        ghost(of);
+    }
+    let app = || app_with(PhysicsPlugins::default().with_collision_hooks::<NoGhosts>());
+    let post = Post {
+        of: hooked_ghost,
+        ..default()
+    };
+    assert!(flies_past(app(), post), "stopped by a ghost");
+    let post = Post {
+        of: ghost,
+        thrown: hooked,
+        ..default()
+    };
+    assert!(flies_past(app(), post), "stopped by a ghost it asks about");
+    let post = Post {
+        of: hooked,
+        ..default()
+    };
+    assert!(!flies_past(app(), post), "through what the hook leaves in");
 }

@@ -871,7 +871,9 @@ where
             .plugins
             .build()
             .disable::<BvhBroadPhasePlugin>()
-            .add(BvhBroadPhasePlugin::<H>::default());
+            .add(BvhBroadPhasePlugin::<H>::default())
+            .disable::<CcdPlugin>()
+            .add(CcdPlugin::<H>::default());
 
         #[cfg(all(
             feature = "default-collider",

@@ -591,6 +591,7 @@ struct CcdImpact {
 #[cfg(any(feature = "parry-f32", feature = "parry-f64"))]
 fn solve_continuous(
     colliders: Query<(&Collider, &Position, &Rotation)>,
+    layers: Query<&CollisionLayers>,
     ccd_query: Query<CcdBodyQuery>,
     mut bodies: ResMut<SolverBodies>,
     time: Res<Time>,
@@ -742,6 +743,7 @@ fn solve_continuous(
                 else {
                     continue;
                 };
+                let layers1 = layers.get(collider_entity).copied().unwrap_or_default();
 
                 let motion1 = collider_sweep_motion(
                     collider_pos1.0,
@@ -775,6 +777,12 @@ fn solve_continuous(
 
                         // Skip self-collisions within the same body.
                         if proxy.body == Some(fast.entity) {
+                            return true;
+                        }
+
+                        // What the layers let pass is never a contact, so it is not in the way:
+                        // stopped at it, the body would be held there with no contact to push it out.
+                        if !layers1.interacts_with(proxy.layers) {
                             return true;
                         }
 

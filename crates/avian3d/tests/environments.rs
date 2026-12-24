@@ -326,3 +326,55 @@ fn static_child_of_a_non_unit_rotation_rests() {
 fn static_child_of_a_non_unit_rotation_rests_with_hierarchy_moves() {
     static_child_rests(true);
 }
+
+/// A fast body goes on past what its collision layers let it pass, standing or moving off before
+/// it, and never past the same thing where they do not. Stopped by the sweep at the player's body,
+/// whose layers leave out what the player holds, a carried book stuck to a running player's back,
+/// its velocity still full, until it was let go of.
+#[test]
+fn a_fast_body_passes_what_its_layers_pass() {
+    let passed = |filters: LayerMask, speed: f32| {
+        let mut app = app();
+        let env = environment(&mut app);
+        let post = app
+            .world_mut()
+            .spawn((
+                RigidBody::Kinematic,
+                Collider::capsule(0.3, 1.2),
+                CollisionLayers::new(LayerMask(1), filters),
+                Transform::from_xyz(0.0, 1.5, 0.0),
+                ChildOf(env),
+            ))
+            .id();
+        let thrown = app
+            .world_mut()
+            .spawn((
+                RigidBody::Dynamic,
+                Collider::cuboid(0.2, 0.03, 0.3),
+                CollisionLayers::new(LayerMask(2), LayerMask::ALL),
+                GravityScale(0.0),
+                Transform::from_xyz(-0.8, 1.5, 0.0),
+                ChildOf(env),
+            ))
+            .id();
+        step(&mut app, 5);
+        for (body, speed) in [(post, speed), (thrown, 10.0)] {
+            app.world_mut()
+                .entity_mut(body)
+                .insert(LinearVelocity(Vec3::X * speed));
+        }
+        step(&mut app, 30);
+        let x = |body| app.world().get::<Position>(body).unwrap().x;
+        x(thrown) > x(post) + 0.5
+    };
+    for speed in [0.0, 0.1, 1.0, 3.0, 6.0] {
+        assert!(
+            passed(LayerMask(!2), speed),
+            "stopped by what it passes, moving off at {speed} m/s"
+        );
+        assert!(
+            !passed(LayerMask::ALL, speed),
+            "through what stops it, moving off at {speed} m/s"
+        );
+    }
+}

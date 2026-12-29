@@ -10,7 +10,7 @@ mod primitives3d;
 #[cfg(feature = "2d")]
 pub use primitives2d::{EllipseColliderShape, RegularPolygonColliderShape};
 
-use super::EnlargedAabb;
+use super::{EnlargedAabb, same_scale};
 use crate::{make_pose, math::Real, prelude::*};
 #[cfg(feature = "collider-from-mesh")]
 use bevy::mesh::{Indices, VertexAttributeValues};
@@ -592,11 +592,11 @@ impl Collider {
     ///
     /// For example, if a ball was scaled to an ellipse, the new shape would be approximated.
     pub fn set_scale(&mut self, scale: Vector, num_subdivisions: u32) {
-        if scale == self.scale {
+        if same_scale(scale, self.scale) {
             return;
         }
 
-        if scale == Vector::ONE {
+        if same_scale(scale, Vector::ONE) {
             // Trivial case.
             self.scaled_shape = self.shape.clone();
             self.scale = Vector::ONE;
@@ -1859,5 +1859,16 @@ mod tests {
             expected_sibling_world_pos.z,
             epsilon = 1e-6
         );
+    }
+
+    /// A scale that is one but for its rounding makes no shape of its own.
+    #[test]
+    fn a_rounded_scale_is_no_scale() {
+        let mut collider = Collider::cuboid(1.0, 1.0, 1.0);
+        let shared = collider.shape().0.clone();
+        collider.set_scale(Vector::splat(0.9999999), 10);
+        assert!(std::sync::Arc::ptr_eq(&shared, &collider.shape_scaled().0));
+        collider.set_scale(Vector::splat(1.01), 10);
+        assert!(!std::sync::Arc::ptr_eq(&shared, &collider.shape_scaled().0));
     }
 }

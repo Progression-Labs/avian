@@ -6,6 +6,7 @@ use core::marker::PhantomData;
 
 #[cfg(all(feature = "collider-from-mesh", feature = "default-collider"))]
 use crate::collision::collider::cache::ColliderCache;
+use crate::collision::collider::same_scale;
 use crate::{
     collision::collider::{ColliderAabbMargin, EnlargedAabb},
     physics_transform::{PhysicsTransformConfig, PhysicsTransformSystems, init_physics_transform},
@@ -143,7 +144,11 @@ impl<C: ScalableCollider> Plugin for ColliderBackendPlugin<C> {
                     .copied()
                     .unwrap_or_default();
 
-                let mass_properties = if entity_mut.get::<Sensor>().is_some() {
+                // Nothing reads the mass of what never moves, and a mesh's is a walk over all of it.
+                let is_static = entity_mut
+                    .get::<RigidBody>()
+                    .is_some_and(RigidBody::is_static);
+                let mass_properties = if is_static || entity_mut.get::<Sensor>().is_some() {
                     MassProperties::ZERO
                 } else {
                     collider.mass_properties(density.0)
@@ -473,7 +478,7 @@ pub fn update_collider_scale<C: ScalableCollider>(
             let scale = transform.scale.truncate();
             #[cfg(feature = "3d")]
             let scale = transform.scale;
-            if scale != collider.scale() {
+            if !same_scale(scale, collider.scale()) {
                 // TODO: Support configurable subdivision count for shapes that
                 //       can't be represented without approximations after scaling.
                 collider.set_scale(scale, 10);
@@ -482,7 +487,7 @@ pub fn update_collider_scale<C: ScalableCollider>(
     }
     // Update collider scale for child colliders
     for (collider_transform, mut collider) in &mut colliders.p1() {
-        if collider_transform.scale != collider.scale() {
+        if !same_scale(collider_transform.scale, collider.scale()) {
             // TODO: Support configurable subdivision count for shapes that
             //       can't be represented without approximations after scaling.
             collider.set_scale(collider_transform.scale, 10);
@@ -490,15 +495,27 @@ pub fn update_collider_scale<C: ScalableCollider>(
     }
 }
 
-/// Updates the mass properties of [`Collider`].
+/// Updates the mass properties of [`Collider`]. A collider on a static body itself has none: they are
+/// made when the body is to move.
 #[allow(clippy::type_complexity)]
 pub(crate) fn update_collider_mass_properties<C: AnyCollider>(
     mut query: Query<
-        (Ref<C>, &ColliderDensity, &mut ColliderMassProperties),
-        (Or<(Changed<C>, Changed<ColliderDensity>)>, Without<Sensor>),
+        (
+            Ref<C>,
+            &ColliderDensity,
+            &mut ColliderMassProperties,
+            Option<&RigidBody>,
+        ),
+        (
+            Or<(Changed<C>, Changed<ColliderDensity>, Changed<RigidBody>)>,
+            Without<Sensor>,
+        ),
     >,
 ) {
-    for (collider, density, mut collider_mass_properties) in &mut query {
+    for (collider, density, mut collider_mass_properties, body) in &mut query {
+        if body.is_some_and(RigidBody::is_static) {
+            continue;
+        }
         // Update the collider's mass properties.
         *collider_mass_properties =
             ColliderMassProperties::from(collider.mass_properties(density.0));
@@ -612,5 +629,35 @@ mod tests {
                 .x
                 > 0.0,
         );
+    }
+
+    /// A static body's collider has no mass made for it, and has it once the body is to move.
+    #[test]
+    #[cfg(feature = "default-collider")]
+    fn static_mass_properties_are_made_when_it_moves() {
+        let mut app = App::new();
+        app.init_schedule(PhysicsSchedule)
+            .init_schedule(SubstepSchedule);
+        app.add_plugins((
+            MassPropertyPlugin::new(FixedPostUpdate),
+            ColliderHierarchyPlugin,
+            ColliderTransformPlugin::default(),
+            ColliderBackendPlugin::<Collider>::new(FixedPostUpdate),
+        ));
+        let collider = Collider::capsule(0.5, 2.0);
+        let mass = MassPropertiesBundle::from_shape(&collider, 1.0).mass.0;
+        let body = app
+            .world_mut()
+            .spawn((RigidBody::Static, collider, Transform::default()))
+            .id();
+        app.world_mut().run_schedule(FixedPostUpdate);
+        let of = |app: &App| *app.world().get::<ColliderMassProperties>(body).unwrap();
+        assert_eq!(of(&app), ColliderMassProperties::ZERO);
+
+        app.world_mut().entity_mut(body).insert(RigidBody::Dynamic);
+        app.world_mut().run_schedule(FixedPostUpdate);
+        assert_eq!(of(&app).mass, mass);
+        let computed = app.world().get::<ComputedMass>(body).unwrap();
+        assert_eq!(computed.value() as f32, mass);
     }
 }

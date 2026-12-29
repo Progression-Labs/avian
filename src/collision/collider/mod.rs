@@ -376,6 +376,12 @@ pub trait SimpleCollider: AnyCollider<Context = ()> {
 
 impl<C: AnyCollider<Context = ()>> SimpleCollider for C {}
 
+/// Whether two scales are one but for the rounding of a matrix's: read back from a turned
+/// [`GlobalTransform`], a scale of one is 0.9999999, and a mesh made for that is its tree built again.
+pub(crate) fn same_scale(a: Vector, b: Vector) -> bool {
+    a.abs_diff_eq(b, 1.0e-5 * b.abs().max_element())
+}
+
 /// A trait for colliders that support scaling.
 pub trait ScalableCollider: AnyCollider {
     /// Returns the global scaling factor of the collider.

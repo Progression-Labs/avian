@@ -28,7 +28,7 @@ use bevy::{
         system::{SystemChangeTick, SystemParam},
     },
     prelude::*,
-    transform::systems::{mark_dirty_trees, propagate_parent_transforms, sync_simple_transforms},
+    transform::systems::{propagate_transforms, sync_simple_transforms},
 };
 use smallvec::SmallVec;
 
@@ -100,11 +100,7 @@ impl Plugin for PhysicsTransformPlugin {
         );
         app.add_systems(
             self.schedule,
-            (
-                mark_dirty_trees,
-                propagate_parent_transforms,
-                sync_simple_transforms,
-            )
+            (propagate_transforms, sync_simple_transforms)
                 .chain()
                 .in_set(PhysicsTransformSystems::Propagate)
                 .run_if(|config: Res<PhysicsTransformConfig>| config.propagate_before_physics),

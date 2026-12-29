@@ -18,13 +18,13 @@ opt-level = 1 # Use slightly better optimization, so examples work
 # `[patch."https://github.com/bevyengine/bevy"]` block (Progression-Labs/zero Cargo.toml): when
 # zero moves to another bevy branch, these ten lines move with it.
 [patch."https://github.com/bevyengine/bevy"]
-bevy = { git = "https://github.com/Progression-Labs/bevy", branch = "claude/bsn-descendant-patch" }
-bevy_app = { git = "https://github.com/Progression-Labs/bevy", branch = "claude/bsn-descendant-patch" }
-bevy_color = { git = "https://github.com/Progression-Labs/bevy", branch = "claude/bsn-descendant-patch" }
-bevy_ecs = { git = "https://github.com/Progression-Labs/bevy", branch = "claude/bsn-descendant-patch" }
-bevy_log = { git = "https://github.com/Progression-Labs/bevy", branch = "claude/bsn-descendant-patch" }
-bevy_math = { git = "https://github.com/Progression-Labs/bevy", branch = "claude/bsn-descendant-patch" }
-bevy_platform = { git = "https://github.com/Progression-Labs/bevy", branch = "claude/bsn-descendant-patch" }
-bevy_reflect = { git = "https://github.com/Progression-Labs/bevy", branch = "claude/bsn-descendant-patch" }
-bevy_shape = { git = "https://github.com/Progression-Labs/bevy", branch = "claude/bsn-descendant-patch" }
-bevy_utils = { git = "https://github.com/Progression-Labs/bevy", branch = "claude/bsn-descendant-patch" }
+bevy = { git = "https://github.com/Progression-Labs/bevy", branch = "upstream-main-2026-12" }
+bevy_app = { git = "https://github.com/Progression-Labs/bevy", branch = "upstream-main-2026-12" }
+bevy_color = { git = "https://github.com/Progression-Labs/bevy", branch = "upstream-main-2026-12" }
+bevy_ecs = { git = "https://github.com/Progression-Labs/bevy", branch = "upstream-main-2026-12" }
+bevy_log = { git = "https://github.com/Progression-Labs/bevy", branch = "upstream-main-2026-12" }
+bevy_math = { git = "https://github.com/Progression-Labs/bevy", branch = "upstream-main-2026-12" }
+bevy_platform = { git = "https://github.com/Progression-Labs/bevy", branch = "upstream-main-2026-12" }
+bevy_reflect = { git = "https://github.com/Progression-Labs/bevy", branch = "upstream-main-2026-12" }
+bevy_shape = { git = "https://github.com/Progression-Labs/bevy", branch = "upstream-main-2026-12" }
+bevy_utils = { git = "https://github.com/Progression-Labs/bevy", branch = "upstream-main-2026-12" }
